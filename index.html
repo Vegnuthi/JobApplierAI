@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JobApplierAI — LLM-Powered Job Application Assistant</title>
+  <meta name="description" content="Match your resume to a job description, tailor it, and write a cover letter with an LLM." />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">J</span>
+      <div>
+        <h1>JobApplierAI</h1>
+        <p>Match · Tailor · Cover letter — powered by LLMs</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="providerBadge" class="badge"></span>
+      <button id="settingsBtn" class="btn ghost">⚙ Settings</button>
+    </div>
+  </header>
+
+  <div id="keyBanner" class="key-banner" hidden>
+    <div>
+      <b>🔑 Uses your own API key: free with Google Gemini.</b>
+      <span>Your key stays in your browser and is never sent to us, only to the AI provider. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Get a free key in 1 minute ↗</a></span>
+    </div>
+    <button id="bannerSetup" class="btn primary small">Add my key</button>
+  </div>
+
+  <main class="layout">
+    <section class="inputs">
+      <div class="card">
+        <div class="card-head">
+          <h2>1 · Your resume</h2>
+          <div class="row gap-s">
+            <label class="btn ghost small file-btn">
+              Upload .pdf / .txt
+              <input id="resumeFile" type="file" accept=".pdf,.txt,.md,text/plain,application/pdf" hidden />
+            </label>
+            <button id="sampleBtn" class="btn ghost small">Load sample</button>
+          </div>
+        </div>
+        <textarea id="resume" placeholder="Paste your resume text here, or upload a PDF…"></textarea>
+        <div class="card-foot">
+          <label class="check"><input type="checkbox" id="rememberResume" /> Remember my resume on this device</label>
+          <span id="resumeCount" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>2 · Job description</h2>
+          <button id="clearJdBtn" class="btn ghost small">Clear</button>
+        </div>
+        <textarea id="jd" placeholder="Paste the full job description here…"></textarea>
+        <div class="card-foot">
+          <span class="muted">Tip: include requirements and responsibilities.</span>
+          <span id="jdCount" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="runAllBtn" class="btn primary big">✨ Run everything</button>
+        <button id="matchBtn" class="btn">Analyze match</button>
+        <button id="tailorBtn" class="btn">Tailor resume</button>
+        <button id="letterBtn" class="btn">Write cover letter</button>
+      </div>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+
+      <div class="card history">
+        <div class="card-head">
+          <h2>Recent applications</h2>
+          <button id="clearHistoryBtn" class="btn ghost small">Clear</button>
+        </div>
+        <ul id="historyList"></ul>
+      </div>
+    </section>
+
+    <section class="results card">
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="match" role="tab">Match analysis</button>
+        <button class="tab" data-tab="resume" role="tab">Tailored resume</button>
+        <button class="tab" data-tab="letter" role="tab">Cover letter</button>
+      </nav>
+
+      <div class="panel active" id="panel-match">
+        <div id="matchOut" class="empty">Run <b>Analyze match</b> to see your fit score, matched and missing skills, and what to improve.</div>
+      </div>
+
+      <div class="panel" id="panel-resume">
+        <div class="panel-tools">
+          <button class="btn ghost small" data-copy="resume">Copy</button>
+          <button class="btn ghost small" data-download="resume">Download .txt</button>
+        </div>
+        <div id="resumeOut" class="empty">Run <b>Tailor resume</b> to rewrite your summary, skills and bullets for this job — without inventing anything.</div>
+      </div>
+
+      <div class="panel" id="panel-letter">
+        <div class="letter-options">
+          <label>Your name <input id="lName" placeholder="From resume" /></label>
+          <label>Company <input id="lCompany" placeholder="From JD" /></label>
+          <label>Role <input id="lRole" placeholder="From JD" /></label>
+          <label>Addressee <input id="lManager" placeholder="Hiring Manager" /></label>
+          <label>Tone
+            <select id="lTone">
+              <option value="professional">Professional</option>
+              <option value="enthusiastic">Enthusiastic</option>
+              <option value="concise">Concise</option>
+            </select>
+          </label>
+          <label>Length
+            <select id="lLength">
+              <option value="short">Short (~200 words)</option>
+              <option value="standard" selected>Standard (~300 words)</option>
+              <option value="detailed">Detailed (~400 words)</option>
+            </select>
+          </label>
+        </div>
+        <div class="panel-tools">
+          <span id="letterCount" class="muted"></span>
+          <button class="btn ghost small" data-copy="letter">Copy</button>
+          <button class="btn ghost small" data-download="letter">Download .txt</button>
+        </div>
+        <textarea id="letterOut" class="letter" placeholder="Your cover letter will appear here — you can edit it directly."></textarea>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    Your resume and API key stay in your browser and are sent only to the LLM provider you choose.
+  </footer>
+
+  <dialog id="settings">
+    <form method="dialog" class="settings-form">
+      <h2>Settings</h2>
+      <label>LLM provider
+        <select id="provider"></select>
+      </label>
+      <label>API key
+        <input id="apiKey" type="password" autocomplete="off" placeholder="Paste your API key" />
+      </label>
+      <p class="muted small-text">Get a key: <a id="keyLink" target="_blank" rel="noopener">provider console ↗</a>. Stored only in this browser's localStorage.</p>
+      <label>Model
+        <input id="model" placeholder="" />
+      </label>
+      <p class="muted small-text">Leave blank to use the default shown. Change it if your provider has renamed or retired a model.</p>
+      <div id="testResult" class="small-text"></div>
+      <div class="row end gap-s">
+        <button type="button" id="testBtn" class="btn ghost">Test connection</button>
+        <button type="submit" id="saveSettings" class="btn primary" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
