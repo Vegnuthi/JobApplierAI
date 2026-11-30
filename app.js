@@ -1,7 +1,8 @@
 // app.js — UI wiring, state, rendering and persistence.
-import { PROVIDERS, callLLM, parseJSON } from './llm.js';
+import { PROVIDERS, callLLM, parseJSON, setRetryListener } from './llm.js';
 import { SYSTEM, matchPrompt, tailorPrompt, coverLetterPrompt } from './prompts.js';
 import { SAMPLE_RESUME, SAMPLE_JD } from './sample.js';
+import * as cloud from './cloud.js';
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -272,18 +273,153 @@ async function readResumeFile(file) {
   return (await file.text()).trim();
 }
 
+// ---------- cloud sync (optional login) ----------
+let user = null;
+
+function setSync(kind, text) {
+  const el = $('#syncState');
+  el.className = 'sync ' + kind;
+  el.textContent = text;
+}
+async function sync(promiseFn) {
+  if (!user) return;
+  setSync('busy', '⟳ Saving…');
+  try { await promiseFn(); setSync('', '☁ Synced'); }
+  catch (err) { console.error(err); setSync('err', '⚠ Sync failed'); }
+}
+let resumeTimer;
+function syncResumeSoon() {
+  if (!user) return;
+  clearTimeout(resumeTimer);
+  setSync('busy', '⟳ Saving…');
+  resumeTimer = setTimeout(() => sync(() => cloud.saveProfile({ resume: $('#resume').value })), 1200);
+}
+
+async function onUserChange(u) {
+  user = u;
+  $('#authBtn').hidden = !!u;
+  $('#userBox').hidden = !u;
+  if (!u) return;
+  $('#userEmail').textContent = u.email;
+  $('#userAvatar').textContent = (u.email || '?')[0].toUpperCase();
+  await sync(async () => {
+    // Resume: the cloud copy fills an empty box; otherwise this device's text is pushed up.
+    const profile = await cloud.loadProfile();
+    if (!$('#resume').value.trim() && profile.resume) {
+      $('#resume').value = profile.resume; updateCounts(); persistResume();
+    } else if ($('#resume').value.trim() && $('#resume').value !== profile.resume) {
+      await cloud.saveProfile({ resume: $('#resume').value });
+    }
+    // History: merge both sides, upload anything the cloud doesn't have yet.
+    const remote = await cloud.loadApplications();
+    const remoteIds = new Set(remote.map((r) => r.id));
+    const localOnly = store.get('history', []).filter((h) => !remoteIds.has(h.id));
+    await Promise.all(localOnly.map((h) => cloud.saveApplication(h)));
+    const merged = [...remote, ...localOnly].sort((a, b) => b.date - a.date);
+    store.set('history', merged.slice(0, 15));
+    renderHistory();
+  });
+}
+
+function openAuth(mode = 'signin') {
+  const dlg = $('#authDialog');
+  dlg.dataset.mode = mode;
+  const signup = mode === 'signup';
+  const recovery = mode === 'recovery';
+  $('#authTitle').textContent = recovery ? 'Set a new password' : signup ? 'Create your account' : 'Sign in';
+  $('#authSubmit').textContent = recovery ? 'Save new password' : signup ? 'Create account' : 'Sign in';
+  $('#authToggle').textContent = signup ? 'Have an account? Sign in' : 'New here? Create an account';
+  $('#authPassword').autocomplete = signup || recovery ? 'new-password' : 'current-password';
+  $('#authPassword').placeholder = recovery ? 'New password (at least 6 characters)' : 'At least 6 characters';
+  $('#authEmailRow').hidden = recovery;
+  $('#authEmail').required = !recovery;
+  $('#authLinks').hidden = recovery;
+  $('#authForgot').hidden = signup;
+  $('#authMsg').textContent = '';
+  if (!dlg.open) dlg.showModal();
+  (recovery ? $('#authPassword') : $('#authEmail')).focus();
+}
+
+function openAuthKeepMsg(mode) {
+  const keep = { cls: $('#authMsg').className, text: $('#authMsg').textContent };
+  openAuth(mode);
+  $('#authMsg').className = keep.cls; $('#authMsg').textContent = keep.text;
+}
+
+function initAuthUI() {
+  $('#authBtn').addEventListener('click', () => openAuth('signin'));
+  $('#authCancel').addEventListener('click', () => $('#authDialog').close());
+  $('#authToggle').addEventListener('click', (e) => {
+    e.preventDefault();
+    openAuth($('#authDialog').dataset.mode === 'signup' ? 'signin' : 'signup');
+  });
+  $('#authForgot').addEventListener('click', async (e) => {
+    e.preventDefault();
+    const email = $('#authEmail').value.trim();
+    const msg = $('#authMsg');
+    if (!email) { msg.className = 'small-text err'; msg.textContent = 'Type your email above first.'; return; }
+    try {
+      await cloud.resetPassword(email);
+      msg.className = 'small-text ok'; msg.textContent = 'If that account exists, a reset link is on its way — check your inbox and spam.';
+    } catch (err) { msg.className = 'small-text err'; msg.textContent = cloud.authErrorMessage(err); }
+  });
+  $('#authForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const mode = $('#authDialog').dataset.mode;
+    const signup = mode === 'signup';
+    const email = $('#authEmail').value.trim();
+    const pw = $('#authPassword').value;
+    const msg = $('#authMsg');
+    const btn = $('#authSubmit');
+    btn.disabled = true; msg.className = 'small-text muted';
+    msg.textContent = mode === 'recovery' ? 'Saving…' : signup ? 'Creating account…' : 'Signing in…';
+    try {
+      if (mode === 'recovery') {
+        await cloud.updatePassword(pw);
+        $('#authPassword').value = '';
+        $('#authDialog').close();
+        window.history.replaceState(null, '', location.pathname); // drop the reset token from the URL
+        setStatus('Password updated — you are signed in.');
+        return;
+      }
+      const result = await (signup ? cloud.signUp(email, pw) : cloud.signIn(email, pw));
+      $('#authPassword').value = '';
+      if (result.needsConfirmation) {
+        msg.className = 'small-text ok';
+        msg.textContent = `Almost done! We sent a confirmation link to ${email}. Click it, then sign in.`;
+        openAuthKeepMsg('signin');
+        return;
+      }
+      $('#authDialog').close();
+      setStatus(signup ? 'Account created — your resume and applications now sync.' : 'Signed in — your data is synced.');
+    } catch (err) {
+      msg.className = 'small-text err'; msg.textContent = cloud.authErrorMessage(err);
+    } finally { btn.disabled = false; }
+  });
+  $('#signOutBtn').addEventListener('click', async () => {
+    await cloud.signOut();
+    // Don't leave the account's data behind on a shared computer.
+    store.del('history'); store.del('resume'); store.set('rememberResume', false);
+    $('#rememberResume').checked = false; $('#resume').value = '';
+    clearResults(); updateCounts(); renderHistory();
+    setStatus('Signed out. Your data is safe in your account.');
+  });
+}
+
 // ---------- history ----------
 function saveHistory(jd) {
   const id = hash(jd);
   const history = store.get('history', []).filter((h) => h.id !== id);
-  history.unshift({
+  const entry = {
     id, date: Date.now(), jd,
     company: $('#lCompany').value || state.match?.company || '',
     role: $('#lRole').value || state.match?.job_title || '',
     match: state.match, tailored: state.tailored, letter: $('#letterOut').value,
-  });
+  };
+  history.unshift(entry);
   store.set('history', history.slice(0, 15));
   renderHistory();
+  sync(() => Promise.all([cloud.saveApplication(entry), cloud.saveProfile({ resume: $('#resume').value })]));
 }
 function renderHistory() {
   const history = store.get('history', []);
@@ -351,6 +487,7 @@ function persistResume() {
 
 // ---------- init ----------
 function init() {
+  setRetryListener((n, max) => setStatus(`AI provider is busy — retrying automatically (${n}/${max})…`, 'busy'));
   $('#provider').innerHTML = Object.entries(PROVIDERS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
 
   if (store.get('rememberResume', false)) {
@@ -360,7 +497,7 @@ function init() {
   $('#jd').value = store.get('jdDraft', '');
   updateCounts(); updateBadge(); renderHistory();
 
-  $('#resume').addEventListener('input', () => { updateCounts(); persistResume(); });
+  $('#resume').addEventListener('input', () => { updateCounts(); persistResume(); syncResumeSoon(); });
   let lastJd = $('#jd').value;
   $('#jd').addEventListener('input', () => {
     updateCounts(); store.set('jdDraft', $('#jd').value);
@@ -379,7 +516,7 @@ function init() {
     setStatus(`Reading ${file.name}…`, 'busy');
     try {
       $('#resume').value = await readResumeFile(file);
-      updateCounts(); persistResume();
+      updateCounts(); persistResume(); syncResumeSoon();
       setStatus(`Loaded ${file.name}. Check the text looks right.`);
     } catch (err) { setStatus(err.message, 'error'); }
     e.target.value = '';
@@ -387,7 +524,7 @@ function init() {
 
   $('#sampleBtn').addEventListener('click', () => {
     $('#resume').value = SAMPLE_RESUME; $('#jd').value = SAMPLE_JD;
-    clearResults(); updateCounts(); store.set('jdDraft', SAMPLE_JD);
+    clearResults(); updateCounts(); store.set('jdDraft', SAMPLE_JD); persistResume(); syncResumeSoon();
     setStatus('Sample resume and job loaded — click "Run everything".');
   });
   $('#clearJdBtn').addEventListener('click', () => { $('#jd').value = ''; store.del('jdDraft'); clearResults(); updateCounts(); });
@@ -409,13 +546,19 @@ function init() {
   $('#historyList').addEventListener('click', (e) => {
     const del = e.target.closest('[data-del]');
     if (del) {
-      store.set('history', store.get('history', []).filter((h) => h.id !== del.dataset.del));
+      const id = del.dataset.del;
+      store.set('history', store.get('history', []).filter((h) => h.id !== id));
+      sync(() => cloud.deleteApplication(id));
       return renderHistory();
     }
     const li = e.target.closest('li[data-id]');
     if (li) loadHistory(li.dataset.id);
   });
-  $('#clearHistoryBtn').addEventListener('click', () => { store.del('history'); renderHistory(); });
+  $('#clearHistoryBtn').addEventListener('click', () => {
+    if (user && !confirm('Delete all saved applications from your account too?')) return;
+    store.del('history'); renderHistory();
+    sync(() => cloud.deleteAllApplications());
+  });
 
   $('#settingsBtn').addEventListener('click', openSettings);
   $('#bannerSetup').addEventListener('click', openSettings);
@@ -439,6 +582,16 @@ function init() {
       out.className = 'small-text err'; out.textContent = '✗ ' + err.message;
     }
   });
+
+  if (cloud.cloudEnabled()) {
+    initAuthUI();
+    $('#authBtn').hidden = false;
+    cloud.initCloud(onUserChange, () => openAuth('recovery')).catch((err) => {
+      console.error(err);
+      $('#authBtn').hidden = true;
+      setStatus('Login is unavailable right now — everything else still works.', 'error');
+    });
+  }
 
   if (!settings.keys?.[settings.provider]) setStatus('Start by adding an API key in ⚙ Settings (Gemini has a free tier), then click "Load sample".');
 }
