@@ -73,7 +73,32 @@ export async function callLLM({ provider, apiKey, model, system, prompt, json = 
   }
 }
 
+// Overloaded / temporary server errors are retried automatically with backoff.
+const RETRYABLE = new Set([500, 502, 503, 504, 529]);
+const RETRY_DELAYS = [2000, 5000, 10000];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 async function post(url, headers, body) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await postOnce(url, headers, body);
+    } catch (err) {
+      if (!RETRYABLE.has(err.status) || attempt >= RETRY_DELAYS.length) {
+        if (RETRYABLE.has(err.status)) {
+          err.message = `The AI provider is overloaded right now (${err.status}). Wait a minute and try again, or switch to a lighter model in Settings (e.g. gemini-flash-lite-latest).`;
+        }
+        throw err;
+      }
+      onRetry?.(attempt + 1, RETRY_DELAYS.length);
+      await sleep(RETRY_DELAYS[attempt]);
+    }
+  }
+}
+
+let onRetry = null;
+export function setRetryListener(fn) { onRetry = fn; }
+
+async function postOnce(url, headers, body) {
   let res;
   try {
     res = await fetch(url, {
@@ -89,10 +114,11 @@ async function post(url, headers, body) {
   try { data = JSON.parse(raw); } catch { /* non-JSON error page */ }
   if (!res.ok) {
     const msg = data?.error?.message || data?.message || raw.slice(0, 200) || res.statusText;
-    if (res.status === 401 || res.status === 403) throw new Error(`API key rejected (${res.status}): ${msg}`);
-    if (res.status === 429) throw new Error(`Rate limit or quota reached (429): ${msg}`);
-    if (res.status === 404) throw new Error(`Model not found (404) — check the model name in Settings. ${msg}`);
-    throw new Error(`API error ${res.status}: ${msg}`);
+    const fail = (text) => Object.assign(new Error(text), { status: res.status });
+    if (res.status === 401 || res.status === 403) throw fail(`API key rejected (${res.status}): ${msg}`);
+    if (res.status === 429) throw fail(`Rate limit or quota reached (429): ${msg}`);
+    if (res.status === 404) throw fail(`Model not found (404) — check the model name in Settings. ${msg}`);
+    throw fail(`API error ${res.status}: ${msg}`);
   }
   return data;
 }
