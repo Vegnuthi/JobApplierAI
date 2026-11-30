@@ -19,6 +19,15 @@
     <div class="topbar-actions">
       <span id="providerBadge" class="badge"></span>
       <button id="settingsBtn" class="btn ghost">⚙ Settings</button>
+      <button id="authBtn" class="btn primary" hidden>Sign in</button>
+      <div id="userBox" class="user-box" hidden>
+        <span class="avatar" id="userAvatar"></span>
+        <div class="user-meta">
+          <span id="userEmail"></span>
+          <span id="syncState" class="sync">☁ Synced</span>
+        </div>
+        <button id="signOutBtn" class="btn ghost small">Sign out</button>
+      </div>
     </div>
   </header>
 
@@ -151,6 +160,28 @@
       <div class="row end gap-s">
         <button type="button" id="testBtn" class="btn ghost">Test connection</button>
         <button type="submit" id="saveSettings" class="btn primary" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="authDialog">
+    <form id="authForm" class="settings-form">
+      <h2 id="authTitle">Sign in</h2>
+      <p class="muted small-text" style="margin:0">Sync your resume and saved applications across devices. Your LLM API key always stays on this device.</p>
+      <label id="authEmailRow">Email
+        <input id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" required />
+      </label>
+      <label>Password
+        <input id="authPassword" type="password" autocomplete="current-password" placeholder="At least 6 characters" minlength="6" required />
+      </label>
+      <div id="authMsg" class="small-text"></div>
+      <div class="row end gap-s">
+        <button type="button" id="authCancel" class="btn ghost">Cancel</button>
+        <button type="submit" id="authSubmit" class="btn primary">Sign in</button>
+      </div>
+      <div class="auth-links" id="authLinks">
+        <a href="#" id="authToggle">New here? Create an account</a>
+        <a href="#" id="authForgot">Forgot password?</a>
       </div>
     </form>
   </dialog>
